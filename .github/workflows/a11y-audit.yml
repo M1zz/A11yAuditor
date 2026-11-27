@@ -1,0 +1,47 @@
+# Example CI job: copy into your app's repo and adjust PROJECT/SCHEME.
+# Fails the PR when a critical accessibility issue is found and attaches the HTML report.
+name: Accessibility audit
+
+on: [pull_request]
+
+jobs:
+  audit:
+    runs-on: macos-14
+    env:
+      PROJECT: MyApp.xcodeproj
+      SCHEME: MyApp
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check out A11y Auditor
+        uses: actions/checkout@v4
+        with:
+          repository: YOUR_ORG/A11yAuditor
+          path: .a11y-auditor
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Build a11y-audit
+        run: swift build -c release --package-path .a11y-auditor/Kit
+
+      - name: Audit
+        run: |
+          .a11y-auditor/Kit/.build/release/a11y-audit \
+            --project "$PROJECT" --scheme "$SCHEME" --no-signing \
+            --tool-root .a11y-auditor \
+            --launch-arg -UITestSkipOnboarding \
+            --max-screens 25 --time-budget 900 \
+            --embed-screenshots --fail-on critical \
+            --out a11y-report
+
+      - name: Job summary
+        if: always()
+        run: cat a11y-report/report.md >> "$GITHUB_STEP_SUMMARY" || true
+
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: a11y-report
+          path: a11y-report

@@ -1,0 +1,109 @@
+name: A11yAuditor
+
+options:
+  bundleIdPrefix: dev.leeo.a11yauditor
+  deploymentTarget:
+    iOS: "17.0"
+    macOS: "14.0"
+  createIntermediateGroups: true
+
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    # Local-only tool: ad-hoc signing, no team required.
+    CODE_SIGN_IDENTITY: "-"
+    CODE_SIGN_STYLE: Manual
+    DEVELOPMENT_TEAM: ""
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+
+packages:
+  A11yAuditorKit:
+    path: Kit
+
+targets:
+  # macOS app: pick an app, run the crawl, browse the report.
+  A11yAuditor:
+    type: application
+    platform: macOS
+    sources: [MacApp]
+    dependencies:
+      - package: A11yAuditorKit
+        product: AuditKit
+    info:
+      path: MacApp/Info.plist
+      properties:
+        CFBundleDisplayName: A11y Auditor
+        LSApplicationCategoryType: public.app-category.developer-tools
+        # Lets the app find project.yml/Runner without configuration when run from this checkout.
+        A11YToolRoot: $(SRCROOT)
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.leeo.a11yauditor.mac
+        # Needs to spawn xcrun/xcodebuild, so it cannot be sandboxed.
+        ENABLE_APP_SANDBOX: NO
+        ENABLE_HARDENED_RUNTIME: NO
+
+  # Empty host for the UI-test bundle (the tests drive the *target* app by bundle ID).
+  AuditHost:
+    type: application
+    platform: iOS
+    sources: [Runner/AuditHost]
+    info:
+      path: Runner/AuditHost/Info.plist
+      properties:
+        UILaunchScreen: {}
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.leeo.a11yauditor.host
+
+  # The crawler + auditor.
+  AuditRunnerUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [Runner/AuditRunnerUITests]
+    dependencies:
+      - target: AuditHost
+      - package: A11yAuditorKit
+        product: AuditModel
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.leeo.a11yauditor.runner
+        GENERATE_INFOPLIST_FILE: YES
+
+  # Intentionally inaccessible sample app to try the tool on.
+  A11yDemo:
+    type: application
+    platform: iOS
+    sources: [Samples/A11yDemo]
+    info:
+      path: Samples/A11yDemo/Info.plist
+      properties:
+        CFBundleDisplayName: A11y Demo
+        UILaunchScreen: {}
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.leeo.a11yauditor.demo
+
+schemes:
+  A11yAuditor:
+    build:
+      targets:
+        A11yAuditor: all
+    run:
+      config: Debug
+
+  AuditRunner:
+    build:
+      targets:
+        AuditHost: all
+        AuditRunnerUITests: [test]
+    test:
+      config: Debug
+      targets:
+        - AuditRunnerUITests
+
+  A11yDemo:
+    build:
+      targets:
+        A11yDemo: all
