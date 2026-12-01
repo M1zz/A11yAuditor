@@ -24,7 +24,17 @@ final class ScreenCrawler {
 
     private var report: AuditReport
     private var known: [ScreenSignature] = []
+    /// How each recorded screen was reached, so the large-text pass can go back to it.
+    private var screenPaths: [[ElementLocator]] = []
     private var stopReason: String?
+    private var baseLaunchArguments: [String] = []
+    /// Turned off for the run when nobody answers the appearance request.
+    private var darkPassAvailable = true
+
+    private var darkPassEnabled: Bool { darkPassAvailable && config.checkDarkMode && appleAuditTypes.contains(.contrast) }
+    private var largeTextPassEnabled: Bool { config.checkLargeText && appleAuditTypes.contains(.textClipped) }
+    /// Launch argument that overrides the app's text size for one launch only.
+    private static let largeTextArguments = ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
 
     init(config: CrawlerConfig) {
         self.config = config
@@ -32,11 +42,16 @@ final class ScreenCrawler {
         self.springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
         self.outputURL = URL(fileURLWithPath: config.outputDirectory, isDirectory: true)
         self.screensURL = outputURL.appendingPathComponent("screens", isDirectory: true)
-        self.rules = AccessibilityRules(minTouchTarget: config.minTouchTarget)
+        self.rules = AccessibilityRules(
+            minTouchTarget: config.minTouchTarget,
+            checkLabels: config.checkLabels,
+            checkTouchTargets: config.checkTouchTargets
+        )
         self.appleAuditTypes = Self.auditTypes(from: config.appleAuditTypes)
         self.startedAt = Date()
         self.deadline = Date().addingTimeInterval(config.timeBudgetSeconds)
         self.report = AuditReport(bundleID: config.bundleID, deviceName: config.deviceName, osVersion: config.osVersion)
+        self.report.checksRun = config.checkNames
     }
 
     // MARK: - Entry point
@@ -45,8 +60,17 @@ final class ScreenCrawler {
         try FileManager.default.createDirectory(at: screensURL, withIntermediateDirectories: true)
         log("Starting crawl of \(config.bundleID) — max \(config.maxScreens) screens, depth \(config.maxDepth), \(Int(config.timeBudgetSeconds))s budget")
 
-        app.launchArguments = config.launchArguments
-        app.launchEnvironment = config.launchEnvironment
+        // Always tell the app it is being audited, so it can skip onboarding and launch-time
+        // prompts (review requests, tips) that would otherwise trap the crawler. See README.
+        baseLaunchArguments = ["-A11yAuditorCrawl"] + config.launchArguments
+        app.launchArguments = baseLaunchArguments
+        if darkPassEnabled, !setAppearance("light") {
+            // The main pass is always Light Mode, so "dark" findings mean the same thing on every machine.
+            darkPassAvailable = false
+            report.checksRun?.removeAll { $0 == CheckName.dark }
+            report.notes.append("Dark Mode was not checked: the simulator's appearance could not be switched.")
+        }
+        app.launchEnvironment = config.launchEnvironment.merging(["A11Y_AUDITOR_CRAWL": "1"]) { mine, _ in mine }
         app.launch()
         guard app.wait(for: .runningForeground, timeout: 20) else {
             report.notes.append("App did not reach the foreground. Is \(config.bundleID) installed on this simulator?")
@@ -54,9 +78,12 @@ final class ScreenCrawler {
             return
         }
         settle()
+        waitForLateSystemAlerts()
 
         explore(path: [], depth: 0)
-        finish(reason: stopReason ?? "explored all reachable screens")
+        let reason = stopReason ?? "explored all reachable screens"
+        largeTextPass()
+        finish(reason: reason)
     }
 
     // MARK: - Exploration
@@ -66,11 +93,18 @@ final class ScreenCrawler {
         handleSystemAlerts()
         guard let current = capture() else { return }
         if isKnown(current.signature) { return }
+        if systemAlert().exists {
+            report.notes.append("A system alert stayed on screen and could not be dismissed, so this screen was skipped. Try --alerts deny, or grant the permission in the simulator first.")
+            return
+        }
 
         record(current, path: path)
         guard depth < config.maxDepth else { return }
 
         let candidates = actionCandidates(current)
+        if candidates.isEmpty && depth == 0 {
+            report.notes.append("The first screen has nothing to tap (no buttons, cells or links), so the crawl stopped there. If it is onboarding, a splash or a login screen, add a launch argument that skips it (see README: “Apps with login or onboarding”).")
+        }
         for candidate in candidates {
             if budgetExhausted() { return }
             guard returnTo(path: path, signature: current.signature) else {
@@ -145,9 +179,21 @@ final class ScreenCrawler {
         var errors: [String] = []
         let apple = runAppleAudit(errors: &errors)
         let custom = config.runCustomRules ? rules.evaluate(capture.visible.map(\.inspectable)) : []
-        let issues = AccessibilityRules.merge(apple: apple, custom: custom)
+        var issues = AccessibilityRules.merge(apple: apple, custom: custom)
 
-        report.screens.append(ScreenResult(
+        var variantsAudited: [AuditVariant] = []
+        var variantScreenshots: [String: String] = [:]
+        if darkPassEnabled {
+            let dark = darkPass(index: index, lightIssues: issues, errors: &errors)
+            issues += dark.issues
+            if let file = dark.screenshot {
+                variantsAudited.append(.dark)
+                variantScreenshots[AuditVariant.dark.rawValue] = file
+            }
+        }
+        screenPaths.append(path)
+
+        var result = ScreenResult(
             index: index,
             title: title,
             path: path.map(\.description),
@@ -156,17 +202,117 @@ final class ScreenCrawler {
             elementCount: capture.visible.count,
             issues: issues,
             auditErrors: errors
-        ))
+        )
+        result.variantsAudited = variantsAudited.isEmpty ? nil : variantsAudited
+        result.variantScreenshots = variantScreenshots.isEmpty ? nil : variantScreenshots
+        report.screens.append(result)
         known.append(capture.signature)
         log("  → \(issues.count) issue(s): \(issues.filter { $0.severity == .critical }.count) critical")
         writeReport()
     }
 
+    /// Same screen in Dark Mode: screenshot + contrast audit. Only findings that Light Mode did not already have are kept.
+    private func darkPass(index: Int, lightIssues: [AuditIssue], errors: inout [String]) -> (issues: [AuditIssue], screenshot: String?) {
+        guard setAppearance("dark") else { return ([], nil) }
+        defer { _ = setAppearance("light") }
+        let screenshot = saveScreenshot(String(format: "screen-%03d-dark.png", index))
+        let lightFrames = lightIssues.filter { $0.category == .contrast }.compactMap { $0.element?.frame }
+        let found = runAppleAudit(types: .contrast, variant: .dark, errors: &errors).filter { issue in
+            guard let frame = issue.element?.frame else { return true }
+            return !lightFrames.contains { $0.iou(frame) > 0.6 }
+        }
+        if !found.isEmpty { log("  → \(found.count) more contrast issue(s) in Dark Mode") }
+        return (found, screenshot)
+    }
+
+    /// Relaunches at the largest accessibility text size and re-checks each recorded screen for clipped text.
+    private func largeTextPass() {
+        guard largeTextPassEnabled, !report.screens.isEmpty else { return }
+        let end = Date().addingTimeInterval(config.largeTextSeconds)
+        let count = min(report.screens.count, config.largeTextMaxScreens)
+        log("Large text pass: checking \(count) screen(s) at the largest text size")
+        app.launchArguments = baseLaunchArguments + Self.largeTextArguments
+        defer { app.launchArguments = baseLaunchArguments }
+
+        var checked = 0
+        for index in 0..<count {
+            guard Date() < end else { break }
+            app.terminate()
+            app.launch()
+            guard app.wait(for: .runningForeground, timeout: 20) else { continue }
+            settle()
+            handleSystemAlerts()
+
+            // Elements move at this size, so only exact matches are tapped; a missed step skips the screen.
+            let arrived = screenPaths[index].allSatisfy { step in
+                guard tap(step, allowCoordinateFallback: false) else { return false }
+                settle()
+                handleSystemAlerts()
+                return app.state == .runningForeground
+            }
+            guard arrived else { continue }
+
+            var errors: [String] = []
+            let seen = Set(report.screens[index].issues.filter { $0.category == .textClipped }.map(\.groupKeyIgnoringVariant))
+            let found = runAppleAudit(types: .textClipped, variant: .largeText, errors: &errors)
+                .filter { !seen.contains($0.groupKeyIgnoringVariant) }
+            report.screens[index].issues += found
+            report.screens[index].auditErrors += errors
+            report.screens[index].variantsAudited = (report.screens[index].variantsAudited ?? []) + [.largeText]
+            if let file = saveScreenshot(String(format: "screen-%03d-large.png", index)) {
+                var shots = report.screens[index].variantScreenshots ?? [:]
+                shots[AuditVariant.largeText.rawValue] = file
+                report.screens[index].variantScreenshots = shots
+            }
+            checked += 1
+            log("  Large text, screen \(index + 1): \(found.count) more clipped text issue(s)")
+            writeReport()
+        }
+        if checked < count {
+            report.notes.append("The large-text pass reached \(checked) of \(count) screens (time ran out, or a screen could not be reached again at that text size).")
+        }
+        app.terminate()
+    }
+
+    /// Asks the Mac side to switch the simulator to "light" or "dark" (see `AppearanceRequest`) and waits for it.
+    private func setAppearance(_ appearance: String) -> Bool {
+        let request = outputURL.appendingPathComponent(AppearanceRequest.fileName)
+        do {
+            try appearance.write(to: request, atomically: true, encoding: .utf8)
+        } catch {
+            return false
+        }
+        let end = Date().addingTimeInterval(6)
+        while Date() < end {
+            if !FileManager.default.fileExists(atPath: request.path) {
+                settle()
+                return true
+            }
+            Thread.sleep(forTimeInterval: 0.1)
+        }
+        try? FileManager.default.removeItem(at: request)
+        return false
+    }
+
+    private func saveScreenshot(_ fileName: String) -> String? {
+        do {
+            try XCUIScreen.main.screenshot().pngRepresentation.write(to: screensURL.appendingPathComponent(fileName))
+            return "screens/\(fileName)"
+        } catch {
+            report.notes.append("Screenshot \(fileName) failed: \(error.localizedDescription)")
+            return nil
+        }
+    }
+
     private func runAppleAudit(errors: inout [String]) -> [AuditIssue] {
-        guard !appleAuditTypes.isEmpty else { return [] }
+        runAppleAudit(types: appleAuditTypes, variant: nil, errors: &errors)
+    }
+
+    private func runAppleAudit(types: XCUIAccessibilityAuditType, variant: AuditVariant?, errors: inout [String]) -> [AuditIssue] {
+        guard !types.isEmpty else { return [] }
         var raw: [XCUIAccessibilityAuditIssue] = []
         do {
-            try app.performAccessibilityAudit(for: appleAuditTypes) { issue in
+            try app.performAccessibilityAudit(for: types) { issue in
                 raw.append(issue)
                 return true // handled → don't fail the test; we only collect
             }
@@ -184,7 +330,8 @@ final class ScreenCrawler {
                 category: category,
                 message: issue.compactDescription,
                 detail: issue.detailedDescription,
-                element: element
+                element: element,
+                variant: variant
             )
         }
     }
@@ -278,12 +425,13 @@ final class ScreenCrawler {
     }
 
     @discardableResult
-    private func tap(_ locator: ElementLocator) -> Bool {
+    private func tap(_ locator: ElementLocator, allowCoordinateFallback: Bool = true) -> Bool {
         let element = locator.resolve(in: app)
         if element.waitForExistence(timeout: 2), element.isHittable {
             element.tap()
             return true
         }
+        guard allowCoordinateFallback else { return false }
         // Fallback: tap where we saw it.
         guard !locator.frame.isEmpty else { return false }
         let origin = app.coordinate(withNormalizedOffset: .zero)
@@ -291,9 +439,43 @@ final class ScreenCrawler {
         return true
     }
 
-    private func handleSystemAlerts() {
+    /// Permission alerts often appear a moment after launch (e.g. notifications requested in onAppear).
+    private func waitForLateSystemAlerts(timeout: TimeInterval = 3) {
+        let end = Date().addingTimeInterval(timeout)
+        while Date() < end {
+            if systemAlert().waitForExistence(timeout: 0.5) {
+                handleSystemAlerts()
+            }
+        }
+    }
+
+    /// The permission alert, wherever this iOS version hosts it.
+    private func systemAlert() -> XCUIElement {
         let alert = springboard.alerts.firstMatch
-        guard alert.exists else { return }
+        if alert.exists { return alert }
+        let inApp = app.alerts.firstMatch
+        if inApp.exists, inApp.buttons.count > 0,
+           Self.permissionButtonLabels.contains(where: { inApp.buttons[$0].exists }) {
+            return inApp
+        }
+        return alert
+    }
+
+    private static let permissionButtonLabels = [
+        "Allow", "Don’t Allow", "Don't Allow", "Allow While Using App", "허용", "허용 안 함", "앱을 사용하는 동안 허용",
+    ]
+
+    private func handleSystemAlerts() {
+        // A few alerts can stack (notifications, then tracking, then location).
+        for _ in 0..<4 {
+            guard answerSystemAlert() else { return }
+        }
+    }
+
+    @discardableResult
+    private func answerSystemAlert() -> Bool {
+        let alert = systemAlert()
+        guard alert.exists else { return false }
         let labels: [String]
         switch config.alertPolicy {
         case .allow:
@@ -307,14 +489,16 @@ final class ScreenCrawler {
                 log("System alert → \(label)")
                 b.tap()
                 settle()
-                return
+                return true
             }
         }
         let buttons = alert.buttons
         if buttons.count > 0 {
             buttons.element(boundBy: config.alertPolicy == .allow ? buttons.count - 1 : 0).tap()
             settle()
+            return true
         }
+        return false
     }
 
     // MARK: - Capture helpers

@@ -30,15 +30,20 @@ CRAWL
   --launch-env KEY=VALUE   Launch environment variable (repeatable)
 
 CHECKS
+  --for LIST               Who to check for (comma list): blind, low-vision, color-vision, motor.
+                           Picks the matching checks. Default: everyone. --audits overrides it.
   --audits LIST            Xcode audit types (comma list or "none"). Default: all of
                            contrast,elementDetection,hitRegion,sufficientElementDescription,dynamicType,textClipped,trait
   --min-target PT          Minimum touch target for the custom rule (default 44)
   --no-custom-rules        Only run Apple's performAccessibilityAudit
+  --no-dark                Skip the Dark Mode contrast pass
+  --no-large-text          Skip the pass at the largest accessibility text size
 
 OUTPUT
   --out DIR                Output directory (default ./a11y-report/<timestamp>)
   --embed-screenshots      Inline screenshots into report.html (single portable file)
   --fail-on LEVEL          Exit 2 if any issue ≥ LEVEL: critical|warning|info|never (default never)
+  --lang en|ko             Report language (default: your system language)
   --quiet                  Only print crawler progress, not xcodebuild output
   --verbose                Print every xcodebuild line
 
@@ -114,6 +119,14 @@ func printSummary(_ outcome: AuditOutcome) {
     for (cat, n) in r.countsByCategory.prefix(6) {
         print("   · \(cat.displayName): \(n)")
     }
+    let l = ReportLanguage.current
+    print("")
+    for section in ChecklistSection.allCases {
+        print(" \(section.title(l))")
+        for result in Checklist.evaluate(r, language: l).results(in: section) {
+            print("   \(result.status.symbol) \(result.item.title(l)) — \(result.status.title(l)). \(result.summary)")
+        }
+    }
     print(" Report: \(outcome.html.path)")
     print("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
 }
@@ -174,6 +187,16 @@ func runCLI() async -> Int32 {
             guard let p = AlertPolicy(rawValue: v) else { throw CLIError(description: "--alerts must be allow or deny") }
             config.alertPolicy = p
         }
+        if let v = try args.value("--for") {
+            var groups = Set<UserGroup>()
+            for name in splitList(v) {
+                guard let g = UserGroup(rawValue: name) else {
+                    throw CLIError(description: "Unknown --for group \(name). Use: \(UserGroup.allCases.map(\.rawValue).joined(separator: ", "))")
+                }
+                groups.insert(g)
+            }
+            config.apply(groups: groups)
+        }
         if let v = try args.value("--audits") {
             let list = v == "none" ? [] : splitList(v)
             let unknown = list.filter { !CrawlerConfig.allAppleAuditTypes.contains($0) }
@@ -181,6 +204,13 @@ func runCLI() async -> Int32 {
             config.appleAuditTypes = list
         }
         if args.flag("--no-custom-rules") { config.runCustomRules = false }
+        if args.flag("--no-dark") { config.checkDarkMode = false }
+        if args.flag("--no-large-text") { config.checkLargeText = false }
+        var language = ReportLanguage.current
+        if let v = try args.value("--lang") {
+            guard let l = ReportLanguage(rawValue: v) else { throw CLIError(description: "--lang must be en or ko") }
+            language = l
+        }
         config.launchArguments = try args.values("--launch-arg")
         for kv in try args.values("--launch-env") {
             let parts = kv.split(separator: "=", maxSplits: 1).map(String.init)
@@ -239,7 +269,8 @@ func runCLI() async -> Int32 {
 
         let options = AuditOptions(
             appSource: source, simulatorUDID: udid, crawler: config, outputDirectory: outDir,
-            toolRoot: toolRoot, rebuildRunner: rebuild, disableCodeSigning: noSigning
+            toolRoot: toolRoot, rebuildRunner: rebuild, disableCodeSigning: noSigning,
+            language: language
         )
 
         let outcome = try await AuditSession.run(options) { event in
@@ -253,7 +284,7 @@ func runCLI() async -> Int32 {
         }
 
         if embed {
-            let html = HTMLReportRenderer(embedScreenshotsFrom: outcome.directory).render(outcome.report)
+            let html = HTMLReportRenderer(embedScreenshotsFrom: outcome.directory, language: language).render(outcome.report)
             try html.write(to: outcome.html, atomically: true, encoding: .utf8)
         }
         printSummary(outcome)

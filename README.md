@@ -77,6 +77,9 @@ $CLI --project ~/Dev/MyApp/MyApp.xcodeproj --scheme MyApp
 $CLI --workspace MyApp.xcworkspace --scheme MyApp \
      --launch-arg -UITestSkipLogin --launch-arg -AppleLanguages --launch-arg "(ko)"
 
+# 대상 사람 기준으로 검사 고르기: blind, low-vision, color-vision, motor
+$CLI --project MyApp.xcodeproj --scheme MyApp --for blind,motor
+
 # 이미 시뮬레이터에 설치된 앱, 빠르게 대비·라벨만
 $CLI --bundle-id com.example.MyApp --audits contrast,sufficientElementDescription --max-screens 10
 
@@ -109,6 +112,25 @@ GitHub Actions 예시는 `.github/workflows/a11y-audit.yml`에 있습니다.
 - **권한 알림**: 기본은 "허용"을 눌러 더 많은 화면에 도달합니다(`--alerts deny`).
 - **중간 저장**: 화면 하나 감사할 때마다 `report.json`을 다시 씁니다. 시간 초과·크래시가 나도 거기까지의 결과는 남고, `a11y-audit --render <dir>`로 HTML을 다시 만들 수 있습니다.
 
+## 체크리스트 리포트
+
+리포트 맨 위에 **잘된 부분**과 **미비한 부분**이 나오고, 그 아래에 접근성 검토 체크리스트(색과 대비 · Dynamic Type · 보조 기술) 항목별 판정이 붙습니다.
+
+| 판정 | 뜻 |
+|---|---|
+| 잘됨 | 자동 검사로 확인했고 문제가 없음 |
+| 문제 없음 | 자동으로 본 범위에서는 문제가 없음. 사람이 한 번 더 확인해야 함 |
+| 미비 | 문제를 찾음. 근거(화면, 요소)가 함께 나옴 |
+| 직접 확인 | 자동으로 판정할 수 없음. 확인 방법이 함께 나옴 |
+| 검사 안 함 | 이번 실행에서 꺼져 있었거나 화면에 닿지 못함 |
+
+기본 검사 외에 두 가지를 더 돌립니다.
+
+- **다크 모드**: 화면마다 시뮬레이터를 다크 모드로 바꿔 대비 검사를 다시 합니다 (`--no-dark`로 끔).
+- **가장 큰 글자**: 크롤이 끝나면 앱을 가장 큰 접근성 글자 크기로 다시 켜서 글자 잘림을 봅니다 (`--no-large-text`로 끔).
+
+리포트 언어는 시스템 언어를 따르고, `--lang en|ko`로 바꿀 수 있습니다.
+
 ## 로그인·온보딩이 있는 앱
 
 크롤러는 로그인 폼을 채우지 않습니다. 앱 쪽에 UI 테스트용 분기를 하나 두는 것이 가장 확실합니다.
@@ -121,6 +143,23 @@ if ProcessInfo.processInfo.arguments.contains("-UITestSkipLogin") {
 ```
 
 그리고 `--launch-arg -UITestSkipLogin`으로 실행하면 됩니다.
+
+### 검사 모드 신호
+
+크롤러는 앱을 켤 때 **항상** 실행 인자 `-A11yAuditorCrawl`과 환경 변수 `A11Y_AUDITOR_CRAWL=1`을 넘깁니다. 앱이 이 신호를 보고 온보딩, 리뷰 요청, 의견 요청, 팁 같은 실행 시 안내창을 건너뛰면 크롤러가 곧바로 메인 화면부터 검사합니다.
+
+```swift
+enum A11yAuditMode {
+    static let isOn = ProcessInfo.processInfo.arguments.contains("-A11yAuditorCrawl")
+}
+
+// 온보딩
+.fullScreenCover(isPresented: .constant(needsOnboarding && !A11yAuditMode.isOn)) { … }
+// 실행 시 안내창을 띄우는 곳
+guard !A11yAuditMode.isOn else { return }
+```
+
+앱마다 안내창을 띄우는 곳이 다르므로, 대상 앱의 코드를 읽고 이런 분기를 넣는 일은 AI에게 맡기기 좋은 사전 작업입니다. 앱 데이터는 바꾸지 않고 이번 실행에만 적용됩니다.
 
 ## 한계 (꼭 읽어주세요)
 

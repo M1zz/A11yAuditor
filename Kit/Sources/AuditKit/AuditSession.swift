@@ -53,6 +53,7 @@ public struct AuditOptions: Sendable {
     public var toolRoot: URL
     public var rebuildRunner: Bool
     public var disableCodeSigning: Bool
+    public var language: ReportLanguage
 
     public init(
         appSource: AppSource,
@@ -61,8 +62,10 @@ public struct AuditOptions: Sendable {
         outputDirectory: URL,
         toolRoot: URL,
         rebuildRunner: Bool = false,
-        disableCodeSigning: Bool = false
+        disableCodeSigning: Bool = false,
+        language: ReportLanguage = .current
     ) {
+        self.language = language
         self.appSource = appSource
         self.simulatorUDID = simulatorUDID
         self.crawler = crawler
@@ -189,6 +192,20 @@ public enum AuditSession {
 
         // 5. Crawl
         events(.step("Crawling \(bundleID)"))
+        // Serve the runner's Light/Dark Mode requests while it crawls, then put the simulator back.
+        let originalAppearance = await SimulatorService.appearance(of: sim)
+        let requestURL = outDir.appendingPathComponent(AppearanceRequest.fileName)
+        let appearanceServer = Task {
+            while !Task.isCancelled {
+                if let wanted = try? String(contentsOf: requestURL, encoding: .utf8) {
+                    let value = wanted.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if ["light", "dark"].contains(value) { await SimulatorService.setAppearance(value, on: sim) }
+                    try? FileManager.default.removeItem(at: requestURL)
+                }
+                try? await Task.sleep(nanoseconds: 100_000_000)
+            }
+        }
+        defer { appearanceServer.cancel() }
         let result = try await Shell.run(
             "xcodebuild",
             [
@@ -211,6 +228,9 @@ public enum AuditSession {
             }
         )
         try? fm.removeItem(at: fallback)
+        appearanceServer.cancel()
+        try? fm.removeItem(at: requestURL)
+        if let originalAppearance { await SimulatorService.setAppearance(originalAppearance, on: sim) }
 
         // 6. Reports
         let reportURL = outDir.appendingPathComponent("report.json")
@@ -221,8 +241,8 @@ public enum AuditSession {
         let report = try AuditJSON.loadReport(from: reportURL)
         let html = outDir.appendingPathComponent("report.html")
         let md = outDir.appendingPathComponent("report.md")
-        try HTMLReportRenderer().render(report).write(to: html, atomically: true, encoding: .utf8)
-        try MarkdownReportRenderer().render(report).write(to: md, atomically: true, encoding: .utf8)
+        try HTMLReportRenderer(language: options.language).render(report).write(to: html, atomically: true, encoding: .utf8)
+        try MarkdownReportRenderer(language: options.language).render(report).write(to: md, atomically: true, encoding: .utf8)
 
         return AuditOutcome(
             report: report, directory: outDir, reportJSON: reportURL,

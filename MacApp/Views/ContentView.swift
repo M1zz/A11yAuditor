@@ -3,6 +3,7 @@ import SwiftUI
 
 struct ContentView: View {
     @Environment(AppModel.self) private var model
+    @State private var runToDelete: RunSummary?
 
     var body: some View {
         @Bindable var model = model
@@ -21,8 +22,16 @@ struct ContentView: View {
                             .contextMenu {
                                 Button("Reveal in Finder") { model.reveal(run.directory) }
                                 Button("Open HTML Report") { model.openInBrowser(run.directory.appendingPathComponent("report.html")) }
+                                Divider()
+                                Button("Delete Report…", role: .destructive) { runToDelete = run }
                             }
                     }
+                }
+            }
+            // Delete key / Edit › Delete on the selected report.
+            .onDeleteCommand {
+                if case let .run(dir)? = model.selection, let run = model.runs.first(where: { $0.directory == dir }) {
+                    runToDelete = run
                 }
             }
             .navigationSplitViewColumnWidth(min: 220, ideal: 260)
@@ -48,6 +57,16 @@ struct ContentView: View {
                     NewAuditView()
                 }
             }
+        }
+        .confirmationDialog(
+            "Delete this report?",
+            isPresented: Binding(get: { runToDelete != nil }, set: { if !$0 { runToDelete = nil } }),
+            presenting: runToDelete
+        ) { run in
+            Button("Move to Trash", role: .destructive) { model.deleteRun(run.directory) }
+            Button("Cancel", role: .cancel) {}
+        } message: { run in
+            Text("The report for \(run.bundleID) moves to the Trash. You can restore it from the Trash.")
         }
         .alert("Something went wrong", isPresented: Binding(
             get: { model.errorMessage != nil && !model.isRunning && model.selection != .newAudit },

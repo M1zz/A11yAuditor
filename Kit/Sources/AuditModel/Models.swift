@@ -82,6 +82,15 @@ public enum Severity: String, Codable, CaseIterable, Sendable, Identifiable {
         case .info: return "Info"
         }
     }
+
+    public func displayName(_ language: ReportLanguage) -> String {
+        guard language == .ko else { return displayName }
+        switch self {
+        case .critical: return "심각"
+        case .warning: return "주의"
+        case .info: return "참고"
+        }
+    }
 }
 
 public enum IssueSource: String, Codable, Sendable {
@@ -103,6 +112,10 @@ public enum IssueCategory: String, Codable, CaseIterable, Sendable, Identifiable
     case textClipped
     case trait
     case elementDetection
+    /// Elements whose accessibility order runs against the visual top-to-bottom order.
+    case focusOrder
+    /// Images exposed to VoiceOver under a file or symbol name.
+    case decorativeImage
     case other
 
     public var id: String { rawValue }
@@ -120,15 +133,37 @@ public enum IssueCategory: String, Codable, CaseIterable, Sendable, Identifiable
         case .textClipped: return "Clipped text"
         case .trait: return "Incorrect trait"
         case .elementDetection: return "Element not detectable"
+        case .focusOrder: return "Reading order looks out of sequence"
+        case .decorativeImage: return "Image exposes a file or symbol name"
         case .other: return "Other"
+        }
+    }
+
+    public func displayName(_ language: ReportLanguage) -> String {
+        guard language == .ko else { return displayName }
+        switch self {
+        case .contrast: return "색 대비 부족"
+        case .hitRegion: return "터치 영역이 작음"
+        case .elementDescription: return "요소 설명 부족"
+        case .missingLabel: return "보이스오버 라벨 없음"
+        case .poorLabel: return "사람 말이 아닌 라벨"
+        case .redundantTrait: return "라벨에 역할 이름이 중복"
+        case .ambiguousLabel: return "같은 라벨이 여러 개"
+        case .dynamicType: return "글자 크기 조절 미지원"
+        case .textClipped: return "글자 잘림"
+        case .trait: return "역할(특성)이 맞지 않음"
+        case .elementDetection: return "보조 기술이 찾지 못하는 요소"
+        case .focusOrder: return "읽는 순서가 어긋나 보임"
+        case .decorativeImage: return "이미지가 파일·심볼 이름으로 읽힘"
+        case .other: return "기타"
         }
     }
 
     public var defaultSeverity: Severity {
         switch self {
         case .contrast, .elementDescription, .missingLabel: return .critical
-        case .hitRegion, .poorLabel, .dynamicType, .textClipped, .elementDetection: return .warning
-        case .redundantTrait, .ambiguousLabel, .trait, .other: return .info
+        case .hitRegion, .poorLabel, .dynamicType, .textClipped, .elementDetection, .decorativeImage: return .warning
+        case .redundantTrait, .ambiguousLabel, .trait, .focusOrder, .other: return .info
         }
     }
 
@@ -145,6 +180,8 @@ public enum IssueCategory: String, Codable, CaseIterable, Sendable, Identifiable
         case .textClipped: return "WCAG 1.4.4 / 1.4.10 Reflow"
         case .trait: return "WCAG 4.1.2 Name, Role, Value"
         case .elementDetection: return "WCAG 4.1.2 Name, Role, Value"
+        case .focusOrder: return "WCAG 1.3.2 Meaningful Sequence · 2.4.3 Focus Order"
+        case .decorativeImage: return "WCAG 1.1.1 Non-text Content"
         case .other: return "—"
         }
     }
@@ -171,8 +208,44 @@ public enum IssueCategory: String, Codable, CaseIterable, Sendable, Identifiable
             return "Set the correct traits (.isButton, .isHeader, .isSelected) so VoiceOver announces the right role/state."
         case .elementDetection:
             return "Expose the element to accessibility (isAccessibilityElement / .accessibilityElement(children:))."
+        case .focusOrder:
+            return "Swipe through the screen with VoiceOver. If the order is wrong, set .accessibilitySortPriority or accessibilityElements, or group the related views."
+        case .decorativeImage:
+            return "If the image is decoration, hide it (Image(decorative:) / .accessibilityHidden(true)). If it carries meaning, give it a label in words."
         case .other:
             return "See the detailed description."
+        }
+    }
+
+    public func remediation(_ language: ReportLanguage) -> String {
+        guard language == .ko else { return remediation }
+        switch self {
+        case .contrast:
+            return "글자는 배경과 4.5:1 이상(큰 글자는 3:1) 대비가 필요해요. 라이트, 다크, 대비 증가 모드에서 모두 확인하세요."
+        case .hitRegion:
+            return "누를 수 있는 영역을 44×44 pt 이상으로 만드세요. 예: .frame(minWidth: 44, minHeight: 44) + .contentShape(Rectangle())."
+        case .elementDescription, .missingLabel:
+            return "무엇을 하는 컨트롤인지 짧은 라벨을 주세요. 예: .accessibilityLabel(\"닫기\")."
+        case .poorLabel:
+            return "라벨이 에셋, 심볼, 코드 이름처럼 보여요. 사람이 말하는 단어로 바꾸세요 (\"ic_close\" → \"닫기\")."
+        case .redundantTrait:
+            return "보이스오버가 역할을 이미 읽어 줘요. 라벨에서 \"버튼\" 같은 단어를 빼세요."
+        case .ambiguousLabel:
+            return "여러 컨트롤이 같은 라벨을 써요. 각각 구분되게 바꾸거나(\"프로필 편집\", \"주소 편집\") .accessibilityHint를 붙이세요."
+        case .dynamicType:
+            return "텍스트 스타일(.font(.body), UIFont.preferredFont)을 쓰고 adjustsFontForContentSizeCategory = true로 두세요."
+        case .textClipped:
+            return "글자가 줄바꿈되게 하고(lineLimit(nil) / numberOfLines = 0), 글자를 담는 뷰에 고정 높이를 주지 마세요."
+        case .trait:
+            return "알맞은 특성(.isButton, .isHeader, .isSelected)을 지정해서 보이스오버가 역할과 상태를 바르게 읽게 하세요."
+        case .elementDetection:
+            return "요소를 접근성에 노출하세요 (isAccessibilityElement / .accessibilityElement(children:))."
+        case .focusOrder:
+            return "보이스오버로 화면을 쓸어 넘겨 보세요. 순서가 틀리면 .accessibilitySortPriority나 accessibilityElements로 정하거나, 관련 뷰를 묶으세요."
+        case .decorativeImage:
+            return "장식이면 숨기세요 (Image(decorative:) / .accessibilityHidden(true)). 의미가 있으면 말로 된 라벨을 주세요."
+        case .other:
+            return "상세 설명을 보세요."
         }
     }
 }
@@ -203,6 +276,21 @@ public struct ElementInfo: Codable, Hashable, Sendable {
     }
 }
 
+/// A condition the screen was audited under, besides the default (Light Mode, default text size).
+public enum AuditVariant: String, Codable, CaseIterable, Hashable, Sendable {
+    case dark
+    case largeText
+
+    public func displayName(_ language: ReportLanguage) -> String {
+        switch (self, language) {
+        case (.dark, .en): return "Dark Mode"
+        case (.dark, .ko): return "다크 모드"
+        case (.largeText, .en): return "Largest text size"
+        case (.largeText, .ko): return "가장 큰 글자"
+        }
+    }
+}
+
 public struct AuditIssue: Codable, Hashable, Identifiable, Sendable {
     public var id: String
     public var source: IssueSource
@@ -211,6 +299,8 @@ public struct AuditIssue: Codable, Hashable, Identifiable, Sendable {
     public var message: String
     public var detail: String?
     public var element: ElementInfo?
+    /// Set when the finding only shows up under a non-default condition (Dark Mode, largest text size).
+    public var variant: AuditVariant?
 
     public init(
         id: String = UUID().uuidString,
@@ -219,7 +309,8 @@ public struct AuditIssue: Codable, Hashable, Identifiable, Sendable {
         severity: Severity? = nil,
         message: String,
         detail: String? = nil,
-        element: ElementInfo? = nil
+        element: ElementInfo? = nil,
+        variant: AuditVariant? = nil
     ) {
         self.id = id
         self.source = source
@@ -228,12 +319,19 @@ public struct AuditIssue: Codable, Hashable, Identifiable, Sendable {
         self.message = message
         self.detail = detail
         self.element = element
+        self.variant = variant
+    }
+
+    /// `groupKey` without the variant: the same element and category under any condition.
+    public var groupKeyIgnoringVariant: String {
+        let el = element.map { "\($0.type)|\($0.identifier)|\($0.label)" } ?? message
+        return "\(category.rawValue)|\(el)"
     }
 
     /// Stable key used to group the same problem across screens (frame excluded on purpose).
     public var groupKey: String {
         let el = element.map { "\($0.type)|\($0.identifier)|\($0.label)" } ?? message
-        return "\(category.rawValue)|\(el)"
+        return "\(category.rawValue)|\(variant?.rawValue ?? "")|\(el)"
     }
 }
 
@@ -248,8 +346,18 @@ public struct ScreenResult: Codable, Hashable, Identifiable, Sendable {
     public var elementCount: Int
     public var issues: [AuditIssue]
     public var auditErrors: [String]
+    /// Variants this screen was also audited under.
+    public var variantsAudited: [AuditVariant]?
+    /// Screenshot per variant (key: `AuditVariant.rawValue`), relative to the report directory.
+    public var variantScreenshots: [String: String]?
 
     public var id: Int { index }
+
+    public func wasAudited(_ variant: AuditVariant) -> Bool { variantsAudited?.contains(variant) ?? false }
+    public func screenshot(for variant: AuditVariant?) -> String? {
+        guard let variant else { return screenshotFile }
+        return variantScreenshots?[variant.rawValue]
+    }
 
     public init(
         index: Int,
@@ -307,6 +415,8 @@ public struct AuditReport: Codable, Hashable, Sendable {
     public var screens: [ScreenResult]
     public var notes: [String]
     public var stats: CrawlStats
+    /// Names of the checks that were switched on for this run (see `CheckName`). Nil in reports made before the checklist existed.
+    public var checksRun: [String]?
 
     public init(
         bundleID: String,

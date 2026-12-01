@@ -41,6 +41,9 @@ struct SnapshotNode {
     let isEnabled: Bool
     let ancestors: [XCUIElement.ElementType]
     let locator: ElementLocator
+    /// Position in the flattened tree; `parentID` is nil for children of the application.
+    let nodeID: Int
+    let parentID: Int?
 
     var isInKeyboard: Bool { type == .keyboard || type == .key || ancestors.contains(.keyboard) }
 
@@ -66,7 +69,9 @@ struct SnapshotNode {
             frame: AuditRect(frame),
             isEnabled: isEnabled,
             isInSystemBar: isInSystemBar,
-            isInKeyboard: isInKeyboard
+            isInKeyboard: isInKeyboard,
+            nodeID: nodeID,
+            parentID: parentID
         )
     }
 }
@@ -77,9 +82,11 @@ enum SnapshotFlattener {
         var result: [SnapshotNode] = []
         var counters: [String: Int] = [:]
 
-        func visit(_ s: XCUIElementSnapshot, ancestors: [XCUIElement.ElementType]) {
+        func visit(_ s: XCUIElementSnapshot, ancestors: [XCUIElement.ElementType], parentID: Int?) {
             let type = s.elementType
+            var ownID = parentID
             if type != .application {
+                ownID = result.count
                 let id = s.identifier
                 let label = s.label
                 let allKey = "\(type.rawValue)|*"
@@ -109,14 +116,16 @@ enum SnapshotFlattener {
                     frame: s.frame,
                     isEnabled: s.isEnabled,
                     ancestors: ancestors,
-                    locator: ElementLocator(type: type, identifier: id, label: label, index: index, frame: s.frame)
+                    locator: ElementLocator(type: type, identifier: id, label: label, index: index, frame: s.frame),
+                    nodeID: result.count,
+                    parentID: parentID
                 ))
             }
             let next = type == .application ? ancestors : ancestors + [type]
-            for child in s.children { visit(child, ancestors: next) }
+            for child in s.children { visit(child, ancestors: next, parentID: ownID) }
         }
 
-        visit(root, ancestors: [])
+        visit(root, ancestors: [], parentID: nil)
         return result
     }
 }

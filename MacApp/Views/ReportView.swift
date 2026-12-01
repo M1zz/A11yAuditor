@@ -5,16 +5,23 @@ import SwiftUI
 struct ReportView: View {
     @Environment(AppModel.self) private var model
     let loaded: LoadedReport
+    @State private var confirmDelete = false
 
     @State private var selectedScreen: Int?
     @State private var severities: Set<Severity> = Set(Severity.allCases)
     @State private var highlighted: String?
-    @State private var mode: Mode = .screens
+    @State private var mode: Mode = .checklist
 
     enum Mode: String, CaseIterable, Identifiable {
-        case screens = "By screen"
-        case unique = "Unique issues"
+        case checklist, screens, unique
         var id: String { rawValue }
+        var title: LocalizedStringKey {
+            switch self {
+            case .checklist: return "Checklist"
+            case .screens: return "By screen"
+            case .unique: return "Unique issues"
+            }
+        }
     }
 
     private var report: AuditReport { loaded.report }
@@ -23,7 +30,13 @@ struct ReportView: View {
         VStack(spacing: 0) {
             SummaryBar(report: report, severities: $severities)
             Divider()
+            CrawlNotesBanner(report: report)
             switch mode {
+            case .checklist:
+                ChecklistView(report: report) { index in
+                    selectedScreen = index
+                    mode = .screens
+                }
             case .screens: screensView
             case .unique: uniqueView
             }
@@ -33,14 +46,22 @@ struct ReportView: View {
         .toolbar {
             ToolbarItem(placement: .principal) {
                 Picker("View", selection: $mode) {
-                    ForEach(Mode.allCases) { Text($0.rawValue).tag($0) }
+                    ForEach(Mode.allCases) { Text($0.title).tag($0) }
                 }
                 .pickerStyle(.segmented)
             }
             ToolbarItemGroup {
                 Button { model.openInBrowser(loaded.htmlURL) } label: { Label("Open HTML Report", systemImage: "safari") }
                 Button { model.reveal(loaded.directory) } label: { Label("Reveal in Finder", systemImage: "folder") }
+                Button(role: .destructive) { confirmDelete = true } label: { Label("Delete Report", systemImage: "trash") }
+                    .help(Text("Delete Report"))
             }
+        }
+        .confirmationDialog("Delete this report?", isPresented: $confirmDelete) {
+            Button("Move to Trash", role: .destructive) { model.deleteRun(loaded.directory) }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("The report for \(report.bundleID) moves to the Trash. You can restore it from the Trash.")
         }
         .onAppear { if selectedScreen == nil { selectedScreen = report.screens.first?.index } }
     }
@@ -48,7 +69,7 @@ struct ReportView: View {
     // MARK: By screen
 
     private var screensView: some View {
-        HSplitView {
+        HStack(spacing: 0) {
             List(report.screens, selection: $selectedScreen) { screen in
                 VStack(alignment: .leading, spacing: 2) {
                     Text("\(screen.index + 1). \(screen.title)").lineLimit(1)
@@ -62,12 +83,16 @@ struct ReportView: View {
                 .tag(screen.index)
                 .accessibilityElement(children: .combine)
             }
-            .frame(minWidth: 200, idealWidth: 240, maxWidth: 320)
+            .frame(width: 220)
+
+            Divider()
 
             if let index = selectedScreen, let screen = report.screens.first(where: { $0.index == index }) {
                 ScreenDetail(screen: screen, directory: loaded.directory, severities: severities, highlighted: $highlighted)
+                    .id(screen.index)
             } else {
                 ContentUnavailableView("Select a screen", systemImage: "iphone")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
     }
@@ -118,6 +143,9 @@ private struct SummaryBar: View {
                 Text("\(report.stats.actionsTaken) taps · \(report.stats.relaunches) relaunches")
                 Text(report.stats.stopReason)
             }
+            .lineLimit(1)
+            .truncationMode(.middle)
+            .layoutPriority(-1)
             .font(.caption)
             .foregroundStyle(.secondary)
         }
@@ -184,14 +212,39 @@ private struct ScreenDetail: View {
     let directory: URL
     let severities: Set<Severity>
     @Binding var highlighted: String?
+    /// Which screenshot is shown: nil = Light Mode at the default text size.
+    @State private var variant: AuditVariant?
 
     private var issues: [AuditIssue] { screen.issues.filter { severities.contains($0.severity) } }
+    private var variants: [AuditVariant] { AuditVariant.allCases.filter { screen.screenshot(for: $0) != nil } }
+    /// Dark Mode keeps the layout, so default findings still line up; large text moves everything.
+    private var boxedIssues: [AuditIssue] {
+        switch variant {
+        case nil: return issues.filter { $0.variant == nil }
+        case .dark: return issues.filter { $0.variant != .largeText }
+        case .largeText: return issues.filter { $0.variant == .largeText }
+        }
+    }
 
     var body: some View {
         HStack(alignment: .top, spacing: 16) {
-            ScreenshotOverlay(screen: screen, directory: directory, issues: issues, highlighted: highlighted)
-                .frame(minWidth: 220, idealWidth: 300, maxWidth: 360)
-                .padding()
+            VStack(spacing: 8) {
+                if !variants.isEmpty {
+                    Picker("Screenshot", selection: $variant) {
+                        Text("Default").tag(AuditVariant?.none)
+                        ForEach(variants, id: \.self) { Text(verbatim: $0.displayName(.current)).tag(Optional($0)) }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                }
+                ScreenshotOverlay(screen: screen, directory: directory, variant: variant, issues: boxedIssues, highlighted: highlighted)
+                    // The screenshot's natural size is ~1300 pt tall; without a small *ideal* size it stretches the
+                    // whole window past the screen. Report a modest ideal size and fill whatever space is given.
+                    .frame(minWidth: 0, idealWidth: 260, maxWidth: 260,
+                           minHeight: 0, idealHeight: 400, maxHeight: .infinity, alignment: .top)
+            }
+            .frame(width: 260)
+            .padding()
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
@@ -215,20 +268,23 @@ private struct ScreenDetail: View {
                 .padding()
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
+            .frame(minWidth: 240, maxWidth: .infinity)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 }
 
 private struct ScreenshotOverlay: View {
     let screen: ScreenResult
     let directory: URL
+    var variant: AuditVariant?
     let issues: [AuditIssue]
     let highlighted: String?
 
     var body: some View {
         let size = CGSize(width: max(screen.screenSize.width, 1), height: max(screen.screenSize.height, 1))
         ZStack {
-            if let file = screen.screenshotFile, let image = NSImage(contentsOf: directory.appendingPathComponent(file)) {
+            if let file = screen.screenshot(for: variant), let image = NSImage(contentsOf: directory.appendingPathComponent(file)) {
                 Image(nsImage: image).resizable()
             } else {
                 Rectangle().fill(.quaternary).overlay(Text("No screenshot").foregroundStyle(.secondary))
@@ -264,7 +320,13 @@ private struct IssueCard: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
                 SeverityBadge(severity: issue.severity)
-                Text(issue.category.displayName).font(.headline)
+                Text(verbatim: issue.category.displayName(.current)).font(.headline)
+                if let variant = issue.variant {
+                    Text(verbatim: variant.displayName(.current))
+                        .foregroundStyle(.blue)
+                        .padding(.horizontal, 6)
+                        .overlay(Capsule().stroke(.blue))
+                }
                 Spacer()
                 Text(issue.source == .apple ? "Xcode audit" : "A11y Auditor rule")
                     .font(.caption2)
@@ -280,7 +342,7 @@ private struct IssueCard: View {
             if let detail = issue.detail, !detail.isEmpty, detail != issue.message {
                 DisclosureGroup("Details") { Text(detail).font(.callout).textSelection(.enabled) }
             }
-            Label(issue.category.remediation, systemImage: "lightbulb")
+            Label { Text(verbatim: issue.category.remediation(.current)) } icon: { Image(systemName: "lightbulb") }
                 .font(.callout)
                 .foregroundStyle(.secondary)
             Text(issue.category.guideline).font(.caption).foregroundStyle(.tertiary)
@@ -292,5 +354,50 @@ private struct IssueCard: View {
                 .stroke(isHighlighted ? issue.severity.color : .clear, lineWidth: 2)
         )
         .accessibilityElement(children: .combine)
+    }
+}
+
+
+/// Explains, in plain words, why a crawl ended early and what to do next.
+private struct CrawlNotesBanner: View {
+    let report: AuditReport
+    @State private var showDetails = false
+
+    /// Nothing was tapped on the first screen: usually onboarding, splash or login.
+    private var stuckOnFirstScreen: Bool { report.stats.actionsTaken == 0 && report.screens.count <= 1 }
+
+    var body: some View {
+        if stuckOnFirstScreen || !report.notes.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                if stuckOnFirstScreen {
+                    Label {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("The audit stopped on the first screen").font(.body.weight(.semibold))
+                            Text("No buttons to tap were found there. If it's onboarding, a splash or a login screen, add a launch argument that skips it under Step 4 › Advanced settings › Launch arguments, then run again.")
+                        }
+                    } icon: {
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                    }
+                }
+                if !report.notes.isEmpty {
+                    DisclosureGroup(isExpanded: $showDetails) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            ForEach(report.notes, id: \.self) {
+                                Text(verbatim: "• " + $0)
+                                        .textSelection(.enabled)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    } label: {
+                        Text("Crawler notes (\(report.notes.count))")
+                    }
+                    .foregroundStyle(.secondary)
+                }
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.orange.opacity(0.08))
+            Divider()
+        }
     }
 }

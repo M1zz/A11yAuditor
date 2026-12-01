@@ -43,6 +43,17 @@ public struct CrawlerConfig: Codable, Hashable, Sendable {
     public var minTouchTarget: Double
     public var appleAuditTypes: [String]
     public var runCustomRules: Bool
+    /// Custom rules: missing/poor/duplicate labels (VoiceOver users).
+    public var checkLabels: Bool
+    /// Custom rule: touch targets smaller than `minTouchTarget`.
+    public var checkTouchTargets: Bool
+    /// Switch each screen to Dark Mode and run the contrast audit again.
+    public var checkDarkMode: Bool
+    /// After the crawl, relaunch at the largest accessibility text size and look for clipped text.
+    public var checkLargeText: Bool
+    public var largeTextMaxScreens: Int
+    /// Extra time allowed for the large-text pass, on top of `timeBudgetSeconds`.
+    public var largeTextSeconds: Double
 
     public var denyKeywords: [String]
     public var alertPolicy: AlertPolicy
@@ -64,6 +75,12 @@ public struct CrawlerConfig: Codable, Hashable, Sendable {
         minTouchTarget: Double = 44,
         appleAuditTypes: [String] = CrawlerConfig.allAppleAuditTypes,
         runCustomRules: Bool = true,
+        checkLabels: Bool = true,
+        checkTouchTargets: Bool = true,
+        checkDarkMode: Bool = true,
+        checkLargeText: Bool = true,
+        largeTextMaxScreens: Int = 8,
+        largeTextSeconds: Double = 180,
         denyKeywords: [String] = CrawlerConfig.defaultDenyKeywords,
         alertPolicy: AlertPolicy = .allow,
         launchArguments: [String] = [],
@@ -83,6 +100,12 @@ public struct CrawlerConfig: Codable, Hashable, Sendable {
         self.minTouchTarget = minTouchTarget
         self.appleAuditTypes = appleAuditTypes
         self.runCustomRules = runCustomRules
+        self.checkLabels = checkLabels
+        self.checkTouchTargets = checkTouchTargets
+        self.checkDarkMode = checkDarkMode
+        self.checkLargeText = checkLargeText
+        self.largeTextMaxScreens = largeTextMaxScreens
+        self.largeTextSeconds = largeTextSeconds
         self.denyKeywords = denyKeywords
         self.alertPolicy = alertPolicy
         self.launchArguments = launchArguments
@@ -107,6 +130,12 @@ public struct CrawlerConfig: Codable, Hashable, Sendable {
         minTouchTarget = try c.decodeIfPresent(Double.self, forKey: .minTouchTarget) ?? d.minTouchTarget
         appleAuditTypes = try c.decodeIfPresent([String].self, forKey: .appleAuditTypes) ?? d.appleAuditTypes
         runCustomRules = try c.decodeIfPresent(Bool.self, forKey: .runCustomRules) ?? d.runCustomRules
+        checkLabels = try c.decodeIfPresent(Bool.self, forKey: .checkLabels) ?? d.checkLabels
+        checkTouchTargets = try c.decodeIfPresent(Bool.self, forKey: .checkTouchTargets) ?? d.checkTouchTargets
+        checkDarkMode = try c.decodeIfPresent(Bool.self, forKey: .checkDarkMode) ?? d.checkDarkMode
+        checkLargeText = try c.decodeIfPresent(Bool.self, forKey: .checkLargeText) ?? d.checkLargeText
+        largeTextMaxScreens = try c.decodeIfPresent(Int.self, forKey: .largeTextMaxScreens) ?? d.largeTextMaxScreens
+        largeTextSeconds = try c.decodeIfPresent(Double.self, forKey: .largeTextSeconds) ?? d.largeTextSeconds
         denyKeywords = try c.decodeIfPresent([String].self, forKey: .denyKeywords) ?? d.denyKeywords
         alertPolicy = try c.decodeIfPresent(AlertPolicy.self, forKey: .alertPolicy) ?? d.alertPolicy
         launchArguments = try c.decodeIfPresent([String].self, forKey: .launchArguments) ?? d.launchArguments
@@ -120,5 +149,34 @@ public struct CrawlerConfig: Codable, Hashable, Sendable {
             let k = kw.trimmingCharacters(in: .whitespaces).lowercased()
             return !k.isEmpty && haystack.contains(k)
         }
+    }
+}
+
+/// The runner can't change the simulator's appearance by itself (XCUIDevice.appearance has no visible effect
+/// on recent simulators), so it asks the Mac side: it writes the wanted appearance into this file in the
+/// output directory, the Mac side runs `simctl ui … appearance` and deletes the file as the acknowledgement.
+public enum AppearanceRequest {
+    public static let fileName = "appearance-request.txt"
+}
+
+/// Names recorded in `AuditReport.checksRun`, so the checklist can tell "passed" from "never looked".
+public enum CheckName {
+    public static let labels = "labels"
+    public static let focusOrder = "focusOrder"
+    public static let images = "images"
+    public static let touchTargets = "touchTargets"
+    public static let dark = "dark"
+    public static let largeText = "largeText"
+}
+
+extension CrawlerConfig {
+    /// Every check this configuration switches on: Apple audit type names plus `CheckName`s.
+    public var checkNames: [String] {
+        var names = appleAuditTypes
+        if runCustomRules && checkLabels { names += [CheckName.labels, CheckName.focusOrder, CheckName.images] }
+        if runCustomRules && checkTouchTargets { names.append(CheckName.touchTargets) }
+        if checkDarkMode && appleAuditTypes.contains("contrast") { names.append(CheckName.dark) }
+        if checkLargeText && appleAuditTypes.contains("textClipped") { names.append(CheckName.largeText) }
+        return names
     }
 }

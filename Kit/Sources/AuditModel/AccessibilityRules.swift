@@ -25,6 +25,9 @@ public struct InspectableElement: Hashable, Sendable {
     /// Inside a navigation bar / tab bar / toolbar — the system extends their hit areas.
     public var isInSystemBar: Bool
     public var isInKeyboard: Bool
+    /// Position in the accessibility tree: `nodeID` is unique per snapshot, `parentID` is the enclosing element.
+    public var nodeID: Int
+    public var parentID: Int?
 
     public init(
         type: String,
@@ -37,7 +40,9 @@ public struct InspectableElement: Hashable, Sendable {
         frame: AuditRect,
         isEnabled: Bool = true,
         isInSystemBar: Bool = false,
-        isInKeyboard: Bool = false
+        isInKeyboard: Bool = false,
+        nodeID: Int = 0,
+        parentID: Int? = nil
     ) {
         self.type = type
         self.role = role
@@ -50,6 +55,8 @@ public struct InspectableElement: Hashable, Sendable {
         self.isEnabled = isEnabled
         self.isInSystemBar = isInSystemBar
         self.isInKeyboard = isInKeyboard
+        self.nodeID = nodeID
+        self.parentID = parentID
     }
 
     public var info: ElementInfo {
@@ -64,19 +71,26 @@ public struct AccessibilityRules: Sendable {
     public var minTouchTarget: Double
     /// Tolerance for fractional layouts (43.67 pt rows etc.).
     public var tolerance: Double = 0.5
+    public var checkLabels: Bool
+    public var checkTouchTargets: Bool
 
-    public init(minTouchTarget: Double = 44) {
+    public init(minTouchTarget: Double = 44, checkLabels: Bool = true, checkTouchTargets: Bool = true) {
         self.minTouchTarget = minTouchTarget
+        self.checkLabels = checkLabels
+        self.checkTouchTargets = checkTouchTargets
     }
 
     public func evaluate(_ elements: [InspectableElement]) -> [AuditIssue] {
         let relevant = elements.filter { !$0.isInKeyboard && !$0.frame.isEmpty }
         var issues: [AuditIssue] = []
         for el in relevant {
-            issues += checkLabel(el)
-            if let t = checkTouchTarget(el) { issues.append(t) }
+            if checkLabels { issues += checkLabel(el) }
+            if checkTouchTargets, let t = checkTouchTarget(el) { issues.append(t) }
         }
-        issues += checkDuplicates(relevant)
+        if checkLabels {
+            issues += checkDuplicates(relevant)
+            issues += checkReadingOrder(relevant)
+        }
         return issues
     }
 
@@ -117,6 +131,13 @@ public struct AccessibilityRules: Sendable {
 
         guard !label.isEmpty, el.role != .text else { return [] }
 
+        if el.role == .image, Self.isMachineLikeLabel(label) {
+            return [AuditIssue(
+                source: .custom, category: .decorativeImage,
+                message: "Image is read as \"\(label)\", which looks like a file or symbol name. Hide it if it is decoration, or describe it in words.",
+                element: el.info
+            )]
+        }
         if Self.isMachineLikeLabel(label) {
             return [AuditIssue(
                 source: .custom, category: .poorLabel,
@@ -169,6 +190,37 @@ public struct AccessibilityRules: Sendable {
                     element: first.info
                 )
             }
+    }
+
+    // MARK: Reading order
+
+    /// Siblings in the accessibility tree are normally laid out top to bottom. When one sits clearly
+    /// above the sibling that comes before it, VoiceOver may read the screen out of visual order.
+    /// This is an estimate from the element tree, so findings are `info` and need a VoiceOver check.
+    func checkReadingOrder(_ elements: [InspectableElement], minJump: Double = 24) -> [AuditIssue] {
+        let readable = elements.filter { el in
+            guard !el.isInSystemBar else { return false }
+            switch el.role {
+            case .control, .textInput: return true
+            case .text, .image: return !el.trimmedLabel.isEmpty
+            case .container: return false
+            }
+        }
+        var issues: [AuditIssue] = []
+        for (_, siblings) in Dictionary(grouping: readable, by: \.parentID) where siblings.count >= 2 {
+            for (previous, current) in zip(siblings, siblings.dropFirst()) {
+                let currentBottom = current.frame.y + current.frame.height
+                guard currentBottom <= previous.frame.y - minJump else { continue }
+                let before = previous.trimmedLabel.isEmpty ? previous.type : "\"\(previous.trimmedLabel)\""
+                issues.append(AuditIssue(
+                    source: .custom, category: .focusOrder,
+                    message: "Comes after \(before) in the accessibility order but sits above it on screen. VoiceOver may read these out of visual order.",
+                    element: current.info
+                ))
+            }
+        }
+        // One screen with a different layout strategy can produce many; a few examples are enough.
+        return Array(issues.sorted { ($0.element?.frame.y ?? 0) < ($1.element?.frame.y ?? 0) }.prefix(5))
     }
 
     // MARK: Heuristics (internal for tests)

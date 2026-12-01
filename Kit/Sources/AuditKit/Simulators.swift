@@ -75,6 +75,18 @@ public enum SimulatorService {
         _ = try? await Shell.run("xcrun", ["simctl", "terminate", sim.udid, bundleID], allowFailure: true)
     }
 
+    /// "light" or "dark"; nil when the simulator doesn't answer.
+    public static func appearance(of sim: Simulator) async -> String? {
+        let r = try? await Shell.run("xcrun", ["simctl", "ui", sim.udid, "appearance"], mergeStderr: false, allowFailure: true)
+        guard let r, r.status == 0 else { return nil }
+        let value = r.output.trimmingCharacters(in: .whitespacesAndNewlines)
+        return ["light", "dark"].contains(value) ? value : nil
+    }
+
+    public static func setAppearance(_ appearance: String, on sim: Simulator) async {
+        _ = try? await Shell.run("xcrun", ["simctl", "ui", sim.udid, "appearance", appearance], allowFailure: true)
+    }
+
     public static func isInstalled(_ bundleID: String, on sim: Simulator) async -> Bool {
         let r = try? await Shell.run("xcrun", ["simctl", "get_app_container", sim.udid, bundleID], allowFailure: true)
         return r?.status == 0
