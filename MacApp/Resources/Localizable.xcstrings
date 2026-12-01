@@ -1079,46 +1079,6 @@
         }
       }
     },
-    "What's done well": {
-      "localizations": {
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "잘된 부분"
-          }
-        }
-      }
-    },
-    "What needs work": {
-      "localizations": {
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "미비한 부분"
-          }
-        }
-      }
-    },
-    "Nothing could be confirmed as good yet.": {
-      "localizations": {
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "아직 잘됨으로 확인된 항목이 없어요."
-          }
-        }
-      }
-    },
-    "The automated checks found no problems.": {
-      "localizations": {
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "자동 검사에서 찾은 문제가 없어요."
-          }
-        }
-      }
-    },
     "Automated checks find a subset of problems. Items marked “Check by hand” and “No problems found” still need a person with VoiceOver and large text on a device.": {
       "localizations": {
         "ko": {
@@ -1139,16 +1099,6 @@
         }
       }
     },
-    "…and %lld more. See the By screen tab.": {
-      "localizations": {
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "…외 %lld개는 화면별 탭에 있어요."
-          }
-        }
-      }
-    },
     "Screenshot": {
       "localizations": {
         "ko": {
@@ -1165,6 +1115,146 @@
           "stringUnit": {
             "state": "translated",
             "value": "기본"
+          }
+        }
+      }
+    },
+    "Needs work": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "미비"
+          }
+        }
+      }
+    },
+    "Done well": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "잘됨"
+          }
+        }
+      }
+    },
+    "Check by hand": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "직접 확인"
+          }
+        }
+      }
+    },
+    "No items in this group.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "여기에 해당하는 항목이 없어요."
+          }
+        }
+      }
+    },
+    "Show all items": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "모든 항목 보기"
+          }
+        }
+      }
+    },
+    "Select a number to see only those items.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "숫자를 누르면 그 항목만 볼 수 있어요."
+          }
+        }
+      }
+    },
+    "Expanded": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "펼쳐짐"
+          }
+        }
+      }
+    },
+    "Collapsed": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "접힘"
+          }
+        }
+      }
+    },
+    "Show this screen with the problems marked": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "문제가 표시된 이 화면 보기"
+          }
+        }
+      }
+    },
+    "…and %lld more on this screen.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "…이 화면에 %lld개 더 있어요."
+          }
+        }
+      }
+    },
+    "Screenshot of %@ with %lld marked problems": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ 스크린샷, 표시된 문제 %2$lld개"
+          }
+        }
+      }
+    },
+    "What to do": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이렇게 하세요"
+          }
+        }
+      }
+    },
+    "Where it was found": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "어디서 나왔나요"
+          }
+        }
+      }
+    },
+    "Checked %lld screens and found %lld problems.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "화면 %1$lld곳을 검사해서 문제 %2$lld개를 찾았어요."
           }
         }
       }

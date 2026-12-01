@@ -28,12 +28,15 @@ struct ReportView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            SummaryBar(report: report, severities: $severities)
-            Divider()
+            // The checklist has its own summary; severity filters only apply to the issue lists.
+            if mode != .checklist {
+                SummaryBar(report: report, severities: $severities)
+                Divider()
+            }
             CrawlNotesBanner(report: report)
             switch mode {
             case .checklist:
-                ChecklistView(report: report) { index in
+                ChecklistView(report: report, directory: loaded.directory) { index in
                     selectedScreen = index
                     mode = .screens
                 }
@@ -332,9 +335,9 @@ private struct IssueCard: View {
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }
-            Text(issue.message).textSelection(.enabled)
+            Text(verbatim: issue.explanation(.current)).textSelection(.enabled)
             if let el = issue.element {
-                Text("\(el.displayName) · \(Int(el.frame.width))×\(Int(el.frame.height)) pt")
+                Text(verbatim: "\(el.readableName(.current)) · \(Int(el.frame.width))×\(Int(el.frame.height)) pt")
                     .font(.callout.monospaced())
                     .foregroundStyle(.secondary)
                     .textSelection(.enabled)

@@ -45,7 +45,7 @@ public struct HTMLReportRenderer {
           \(tile(t("Screens", "검사한 화면"), report.screens.count, "neutral"))
           \(tile(t("Issues", "찾은 문제"), total, "neutral"))
         </section>
-        \(checklistSection(checklist))
+        \(checklistSection(checklist, report: report))
 
         <h2>\(t("All findings", "찾은 문제 전체"))</h2>
         <nav class="filters" aria-label="\(t("Filter by severity", "심각도로 거르기"))">
@@ -140,7 +140,7 @@ public struct HTMLReportRenderer {
             list += """
             <li class="issue sev-\(issue.severity.rawValue)" data-issue="\(esc(issue.id))" tabindex="0">
               <div class="row">\(badge(issue.severity)) <strong>\(esc(issue.category.displayName(language)))</strong>\(variantTag(issue))\(sourceTag(issue))</div>
-              <div>\(esc(issue.message))</div>
+              <div>\(esc(issue.explanation(language)))</div>
               \(elementHTML)
               \(detailHTML)
               <div class="fix">💡 \(esc(issue.category.remediation(language)))</div>
@@ -190,7 +190,75 @@ public struct HTMLReportRenderer {
 
     // MARK: - Checklist
 
-    private func checklistSection(_ results: [ChecklistResult]) -> String {
+    /// Per screen (and per condition, since each has its own screenshot): the screenshot with a numbered
+    /// box around every finding, next to the matching numbered list.
+    private func evidenceHTML(_ r: ChecklistResult, report: AuditReport) -> String {
+        let maxPerScreen = 12
+        var order: [String] = []
+        var groups: [String: [ChecklistEvidence]] = [:]
+        for e in r.evidence {
+            let key = "\(e.screenIndex)|\(e.issue.variant?.rawValue ?? "")"
+            if groups[key] == nil { order.append(key) }
+            groups[key, default: []].append(e)
+        }
+        var html = ""
+        let actions = r.actions(language)
+        if !actions.isEmpty {
+            html += "<div class=\"todo\"><strong>\(t("What to do", "이렇게 하세요"))</strong><ul>\(actions.map { "<li>\(esc($0))</li>" }.joined())</ul></div>"
+            html += "<p class=\"evhead\">\(t("Where it was found", "어디서 나왔나요"))</p>"
+        }
+        for key in order {
+            guard let all = groups[key], let first = all.first,
+                  let screen = report.screens.first(where: { $0.index == first.screenIndex }) else { continue }
+            let variant = first.issue.variant
+            let items = Array(all.prefix(maxPerScreen))
+            let w = max(screen.screenSize.width, 1), h = max(screen.screenSize.height, 1)
+
+            var shot = "<div class=\"noshot\">\(t("No screenshot", "스크린샷 없음"))</div>"
+            if let file = screen.screenshot(for: variant) ?? screen.screenshotFile {
+                shot = "<img src=\"\(esc(imageSource(file)))\" alt=\"\(t("Screenshot of", "스크린샷:")) \(esc(screen.title))\" loading=\"lazy\">"
+            }
+            var boxes = "", list = ""
+            // Close-ups reuse the screenshot as a CSS background; when screenshots are embedded that would
+            // repeat the whole image per finding, so they are left out there.
+            let shotFile = embedScreenshotsFrom == nil ? (screen.screenshot(for: variant) ?? screen.screenshotFile) : nil
+            for (offset, e) in items.enumerated() {
+                let n = offset + 1
+                var crop = ""
+                if let file = shotFile, let f = e.issue.element?.frame, !f.isEmpty {
+                    let pad = 10.0
+                    let cx = max(0, f.x - pad), cy = max(0, f.y - pad)
+                    let cw = min(w - cx, f.width + pad * 2), ch = min(h - cy, f.height + pad * 2)
+                    if cw > 1, ch > 1 {
+                        let zoom = min(64 / ch, 320 / cw)
+                        let px = w - cw > 0 ? cx / (w - cw) * 100 : 0, py = h - ch > 0 ? cy / (h - ch) * 100 : 0
+                        crop = "<div class=\"crop\" style=\"width:\(Int(cw * zoom))px;height:\(Int(ch * zoom))px;background-image:url('\(esc(file))');background-size:\(String(format: "%.2f", w / cw * 100))% \(String(format: "%.2f", h / ch * 100))%;background-position:\(String(format: "%.2f", px))% \(String(format: "%.2f", py))%\"></div>"
+                    }
+                }
+                if let f = e.issue.element?.frame, !f.isEmpty {
+                    boxes += "<div class=\"box ev\" style=\"left:\(pct(f.x / w))%;top:\(pct(f.y / h))%;width:\(pct(f.width / w))%;height:\(pct(f.height / h))%\"><span>\(n)</span></div>"
+                }
+                let name = e.issue.element?.readableName(language) ?? e.issue.category.displayName(language)
+                list += "<li><span class=\"n\">\(n)</span><div><strong>\(esc(name))</strong><br><span class=\"dim\">\(esc(e.issue.explanation(language)))</span>\(crop)</div></li>"
+            }
+            if all.count > items.count {
+                list += "<li class=\"dim\">\(t("…and \(all.count - items.count) more on this screen.", "…이 화면에 \(all.count - items.count)개 더 있어요."))</li>"
+            }
+            let variantNote = variant.map { " <span class=\"src var\">\(esc($0.displayName(language)))</span>" } ?? ""
+            html += """
+            <div class="evgroup">
+              <div class="shot" style="aspect-ratio:\(w)/\(h)">\(shot)\(boxes)</div>
+              <div>
+                <p class="evtitle"><a href="#screen-\(screen.index)">\(t("Screen", "화면")) \(screen.index + 1) · \(esc(screen.title))</a>\(variantNote)</p>
+                <ol class="evlist">\(list)</ol>
+              </div>
+            </div>
+            """
+        }
+        return html
+    }
+
+    private func checklistSection(_ results: [ChecklistResult], report: AuditReport) -> String {
         let good = results.filter { $0.status == .pass || $0.status == .likelyPass }
         let bad = results.filter { $0.status == .fail }.sorted { $0.evidence.count > $1.evidence.count }
 
@@ -212,17 +280,7 @@ public struct HTMLReportRenderer {
             html += "<h3>\(esc(section.title(language)))</h3><ul class=\"checklist\">"
             for r in results.results(in: section) {
                 var body = "<p class=\"guide\">\(esc(r.item.guide(language)))</p>"
-                if !r.evidence.isEmpty {
-                    body += "<ul class=\"evidence\">"
-                    for e in r.evidence.prefix(8) {
-                        let el = e.issue.element.map { "<code>\(esc($0.displayName))</code> " } ?? ""
-                        body += "<li><a href=\"#screen-\(e.screenIndex)\">\(t("Screen", "화면")) \(e.screenIndex + 1)</a> \(el)\(esc(e.issue.message))\(variantTag(e.issue))</li>"
-                    }
-                    if r.evidence.count > 8 {
-                        body += "<li class=\"dim\">\(t("…and \(r.evidence.count - 8) more below.", "…외 \(r.evidence.count - 8)개는 아래 화면별 목록에 있어요."))</li>"
-                    }
-                    body += "</ul>"
-                }
+                body += evidenceHTML(r, report: report)
                 html += """
                 <li id="item-\(r.item.rawValue)" class="st-\(r.status.rawValue)">
                   <details\(r.status == .fail ? " open" : "")>
@@ -302,12 +360,21 @@ public struct HTMLReportRenderer {
     .verdict{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:16px;margin-top:20px}
     .card{background:var(--card);border-radius:18px;padding:16px 20px;border-top:5px solid var(--line)}.card.good{border-top-color:var(--ok)}.card.bad{border-top-color:var(--crit)}
     .card h2{margin:0 0 8px}.card ul{margin:0;padding-left:20px}.card li{margin:6px 0}
-    .checklist{list-style:none;margin:0;padding:0}.checklist>li{border-bottom:1px solid var(--line);padding:10px 0}
-    .checklist summary{cursor:pointer}.checklist .what{font-weight:600}
+    .checklist{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:10px}
+    .checklist>li{background:var(--card);border-radius:12px;padding:12px 16px;border-left:6px solid var(--line)}
+    .checklist>li.st-pass,.checklist>li.st-likelyPass{border-left-color:var(--ok)}.checklist>li.st-fail{border-left-color:var(--crit)}.checklist>li.st-manual{border-left-color:var(--info)}
+    .checklist summary{cursor:pointer;font-size:16px}.checklist .what{font-weight:600;font-size:17px}
     .status{display:inline-block;min-width:92px;text-align:center;font-size:13px;font-weight:700;padding:2px 8px;border-radius:99px;border:2px solid var(--line);margin-right:6px}
     .st-pass .status{background:var(--ok);border-color:var(--ok);color:#fff}.st-likelyPass .status{border-color:var(--ok);color:var(--ok)}
     .st-fail .status{background:var(--crit);border-color:var(--crit);color:#fff}.st-manual .status{border-color:var(--info);color:var(--info)}.st-notChecked .status{color:var(--dim)}
     .guide{margin:8px 0 4px 104px;color:var(--dim)}.evidence{margin:4px 0 4px 104px;padding-left:18px}.evidence li{margin:4px 0}
+    .todo{margin:10px 0 6px 104px;padding:10px 14px;border-radius:10px;background:rgba(255,204,0,.16)}.todo ul{margin:6px 0 0;padding-left:20px}.todo li{margin:4px 0}
+    .evhead{margin:14px 0 0 104px;font-weight:700}@media(max-width:760px){.todo,.evhead{margin-left:0}}
+    .evgroup{display:grid;grid-template-columns:220px 1fr;gap:18px;margin:14px 0 6px 104px}@media(max-width:760px){.evgroup{grid-template-columns:1fr;margin-left:0}}
+    .evtitle{margin:0 0 8px;font-weight:600}.evlist{list-style:none;margin:0;padding:0}.evlist li{display:flex;gap:10px;margin:8px 0;align-items:flex-start}
+    .evlist .n,.box.ev span{display:inline-flex;align-items:center;justify-content:center;min-width:22px;height:22px;border-radius:99px;background:var(--crit);color:#fff;font-size:13px;font-weight:700;flex:none}
+    .box.ev{border-color:var(--crit);border-width:3px;box-shadow:0 0 0 2px #fff}
+    .crop{margin-top:6px;border:2px solid var(--crit);border-radius:6px;background-repeat:no-repeat}.box.ev span{position:absolute;left:-12px;top:-12px;border:1px solid #fff}
     .variants{display:flex;gap:10px;margin-top:10px}.variants figure{margin:0;flex:1}.variants img{width:100%;border-radius:10px;border:1px solid var(--line)}.variants figcaption{font-size:13px;color:var(--dim);text-align:center}
     .src.var{border-color:var(--info);color:var(--info)}
     .notes{color:var(--dim)}.footer{color:var(--dim);font-size:13px;margin-top:40px}.hidden{display:none!important}a{color:var(--info)}
